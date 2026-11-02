@@ -138,7 +138,7 @@ public static class McpTools
         => Run("xpp_scaffold", new { kind, objectName, member, element, className, type }, () => q.Scaffold(kind, objectName, member, element, className, type));
 
     [McpServerTool(Name = "xpp_build_errors", ReadOnly = true)]
-    [Description("Errors (or warnings) of the last X++ build in Visual Studio — the newer of the model build (BuildModelResult.xml) and the project build (BuildProjectResult.xml), with the model DLL time — mapped to the XML file line of the method. Lists objects changed after the newest build (not compiled yet) and marks diagnostics of objects changed after their build. Answers 'did my build take everything?'.")]
+    [Description("Errors (or warnings) of the last X++ build in Visual Studio — the newer of the model build (BuildModelResult.xml) and the project build (BuildProjectResult.xml), with the model DLL time; a build that stopped on errors (*.err.xml) is shown as FAILED — mapped to the XML file line of the method. Lists objects changed after the newest build (not compiled yet) and marks diagnostics of objects changed after their build. Answers 'did my build take everything?'.")]
     public static string BuildErrors(Queries q,
         [Description("Model or package filter (wildcards); default: your custom models")] string? model = null,
         [Description("error (default) | warning (errors + warnings) | all")] string? severity = null,

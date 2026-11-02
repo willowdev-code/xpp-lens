@@ -31,15 +31,23 @@ public sealed partial class Queries
         return (generated, items);
     }
 
-    internal sealed record BuildResult(string Kind, DateTime Time, List<Diagnostic> Items);
+    /// <param name="Failed">The build stopped on errors (they come from *.err.xml): it compiled nothing.</param>
+    internal sealed record BuildResult(string Kind, DateTime Time, List<Diagnostic> Items, bool Failed = false)
+    {
+        public string Title => Failed ? Kind + " FAILED" : Kind;
+    }
 
     /// <summary>What Visual Studio left in a package folder: the model and project build results and the model DLL.</summary>
     internal sealed record PackageBuild(string Package, BuildResult? Model, BuildResult? Project, DateTime? Dll, List<string> Errors)
     {
-        /// <summary>The newest compile of the package — files changed after it are not compiled yet.</summary>
-        public DateTime? Last => new[] { Model?.Time, Project?.Time, Dll }.Max();
+        /// <summary>
+        /// The newest compile of the package — files changed after it are not compiled yet. A failed build compiled
+        /// nothing, so it does not count (the DLL keeps the time of the last build that did).
+        /// </summary>
+        public DateTime? Last => new[] { Model is { Failed: false } ? Model.Time : (DateTime?)null, Project is { Failed: false } ? Project.Time : null, Dll }.Max();
 
-        public string LastKind => Last == Project?.Time ? "project build" : Last == Model?.Time ? "model build" : "DLL";
+        public string LastKind => Last == Project?.Time && Project is { Failed: false } ? "project build"
+            : Last == Model?.Time && Model is { Failed: false } ? "model build" : "DLL";
 
         /// <summary>Results to show, newest first. A model build after the project build compiled the project again.</summary>
         public List<BuildResult> Current =>
@@ -51,7 +59,7 @@ public sealed partial class Queries
     internal static PackageBuild ReadPackageBuild(string packageDir, string package)
     {
         var errors = new List<string>();
-        BuildResult? Load(string kind, string fileName)
+        BuildResult? Read(string kind, string fileName)
         {
             var file = Path.Combine(packageDir, fileName);
             if (!File.Exists(file)) return null;
@@ -65,6 +73,17 @@ public sealed partial class Queries
                 errors.Add($"cannot read {file}: {ex.Message}");
                 return null;
             }
+        }
+        // A build that stops on errors (syntax, fatal) writes them to BuildModelResult.err.xml / BuildProjectResult.err.xml:
+        // older than the regular result it is a past failure, from the same build it adds to it, newer it is the result.
+        BuildResult? Load(string kind, string fileName)
+        {
+            var main = Read(kind, fileName);
+            var err = Read(kind, Path.ChangeExtension(fileName, ".err.xml"));
+            var sameBuild = TimeSpan.FromMinutes(2);
+            if (err == null || (main != null && err.Time < main.Time - sameBuild)) return main;
+            if (main == null || err.Time > main.Time + sameBuild) return err with { Failed = true };
+            return new BuildResult(kind, main.Time > err.Time ? main.Time : err.Time, main.Items.Concat(err.Items).Distinct().ToList(), Failed: true);
         }
 
         DateTime? dll = null;
@@ -181,8 +200,8 @@ public sealed partial class Queries
         bool Want(string sv) => sev switch
         {
             "all" => true,
-            "warning" or "warnings" => sv is "Error" or "Warning",
-            _ => sv == "Error",
+            "warning" or "warnings" => sv is "Error" or "Fatal" or "Warning",
+            _ => sv is "Error" or "Fatal",
         };
 
         var packages = BuildPackages(model);
@@ -197,10 +216,12 @@ public sealed partial class Queries
         {
             var t = ParseDiagnosticPath(d.Path);
             if (t.Name == null) return d.Path;
-            var label = $"{t.Type} {t.Name}"
+            var obj = ObjectRows(s, t.Name, t.Type).FirstOrDefault()
+                      // The compiler calls a data entity a table: dynamics://Table/SomeEntity/Method/postTargetProcess.
+                      ?? (t.Type == "AxTable" ? ObjectRows(s, t.Name, "AxDataEntityView").FirstOrDefault() : null);
+            var label = $"{obj?.Type ?? t.Type} {t.Name}"
                         + (t.Method != null ? "." + (t.Owner != null ? t.Owner + "/" : "") + t.Method : "")
                         + (t.Method == null && t.Element != null ? $" / {t.Element}" : "");
-            var obj = ObjectRows(s, t.Name, t.Type).FirstOrDefault();
             if (obj == null || obj.Compiled) return label + (d.Line > 0 ? $" (code line {d.Line}:{d.Column})" : "");
             var changed = File.Exists(obj.Path) && File.GetLastWriteTimeUtc(obj.Path) > built
                 ? "  [file changed after this build - may be fixed already, the line may have moved]" : "";
@@ -216,6 +237,15 @@ public sealed partial class Queries
                 // Only trust the mapping when the line falls into the method the compiler named.
                 if (po != null && MapCodeLine(po, d.Line) is { } hit && hit.Method.Equals(t.Method, StringComparison.OrdinalIgnoreCase))
                     return $"{label} → {obj.Path}:{hit.FileLine}:{d.Column}{changed}";
+                // Diagnostics about a method's declaration (e.g. NotCoCProtectedMethodInExtensionClass) carry a line
+                // that does not count through the code (1, 4 or 5 for the same warning): point at the signature.
+                if (po?.Methods.FirstOrDefault(m => m.Owner.Length == 0 && m.Name.Equals(t.Method, StringComparison.OrdinalIgnoreCase)) is { } own)
+                {
+                    var (first, ownLines) = BlockLines(own);
+                    var sig = ownLines.FindIndex(l => l.Trim() is { Length: > 0 } x && !x.StartsWith("//", StringComparison.Ordinal) && !x.StartsWith('['));
+                    if (sig >= 0)
+                        return $"{label} → {obj.Path}:{first + sig} (the method's signature; compiler line {d.Line}:{d.Column} does not count through the code){changed}";
+                }
                 return $"{label} → {obj.Path} (compiler line {d.Line}:{d.Column} could not be placed - see xpp_method {t.Name} {t.Method}){changed}";
             }
             // Methods of data sources / controls sit in nested classes; their line numbering is not mapped yet.
@@ -240,7 +270,7 @@ public sealed partial class Queries
                 if (b.Errors.Count == 0) missing.Add(pkg);
                 continue;
             }
-            sb.AppendLine($"{pkg} — {string.Join(" | ", results.Select(r => $"{r.Kind} {When(r.Time)}: {Counts(r.Items)}"))}"
+            sb.AppendLine($"{pkg} — {string.Join(" | ", results.Select(r => $"{r.Title} {When(r.Time)}: {Counts(r.Items)}"))}"
                           + (b.Dll is { } dll ? $" | DLL {When(dll)}" : ""));
 
             // Answers "did my build take everything?": object files saved after the newest compile.
@@ -272,7 +302,8 @@ public sealed partial class Queries
             {
                 var items = r.Items.Where(d => !newer.Contains(ParseDiagnosticPath(d.Path).Name ?? d.Path)).ToList();
                 var wanted = items.Where(d => Want(d.Severity)).ToList();
-                if (results.Count > 1 && wanted.Count > 0) sb.AppendLine($"  {r.Kind}:");
+                // No heading once the limit is used up (it would stand empty).
+                if (results.Count > 1 && wanted.Count > 0 && shown < limit) sb.AppendLine($"  {r.Title}:");
                 foreach (var d in wanted)
                 {
                     if (shown++ >= limit) continue;

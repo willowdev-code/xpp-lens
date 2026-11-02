@@ -3,6 +3,20 @@
 All notable changes to xpp-lens (called xpp-graft up to 1.2.0). Versions follow `<Version>` in
 `src/XppLens/XppLens.csproj`; release tags are `vX.Y.Z`.
 
+## 1.4.3
+
+### Fixed
+- `xpp_build_errors` missed a build that stopped on errors: Visual Studio writes those to `BuildProjectResult.err.xml`
+  / `BuildModelResult.err.xml`, which were not read, so the answer showed the previous clean result. Such a build is
+  now shown as `FAILED` with its errors (merged with the regular result of the same build; an older `.err.xml` is a
+  past failure and left out). A failed build compiled nothing, so "not compiled yet" counts from the last build that
+  did. `Fatal` diagnostics count as errors.
+- Diagnostics of data entities (the compiler calls them `Table`) now point to the entity's file and line instead of
+  "code line N".
+- Warnings about a method's declaration (e.g. a protected method in a CoC class) said "compiler line could not be
+  placed": their line does not count through the code; they now point to the method's signature.
+- With the limit used up, empty "project build:" / "model build:" headings were printed.
+
 ## 1.4.2
 
 ### Fixed
