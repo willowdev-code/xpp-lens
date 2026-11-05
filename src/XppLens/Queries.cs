@@ -887,6 +887,13 @@ public sealed partial class Queries(IndexService svc)
         {
             if (d > depth || printed >= limit || !visited.Add($"{obj}.{m}")) return;
             var targets = SelfAndDescendants(s, obj);
+            int derived = targets.Count - 1;
+            // A method of an extension class ([ExtensionOf]) is called on the extended object: this.m() inside the
+            // class and purchTable.m() elsewhere are both recorded on PurchTable, so they are looked up there too.
+            var extended = s.Scalar("SELECT target FROM objects WHERE name = $n AND type = 'AxClass' AND target IS NOT NULL LIMIT 1",
+                ("$n", obj)) as string;
+            if (extended != null)
+                targets = targets.Concat(SelfAndDescendants(s, extended)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var args = new List<(string, object?)> { ("$m", m) };
             var inList = InList("$t", targets.Cast<object?>().ToList(), args);
             var rows = s.Query($"""
@@ -914,7 +921,10 @@ public sealed partial class Queries(IndexService svc)
             if (d == 1)
             {
                 var std = rows.Count(r => r.Tag.EndsWith(", std]", StringComparison.Ordinal));
-                sb.AppendLine($"callers of {obj}.{m}{(targets.Count > 1 ? $" (incl. {targets.Count - 1} derived types)" : "")}: {rows.Count} reference(s)" +
+                var notes = new List<string>();
+                if (derived > 0) notes.Add($"incl. {derived} derived types");
+                if (extended != null) notes.Add($"calls on {extended}, which this class extends");
+                sb.AppendLine($"callers of {obj}.{m}{(notes.Count > 0 ? $" ({string.Join("; ", notes)})" : "")}: {rows.Count} reference(s)" +
                               (std > 0 ? $" — {rows.Count - std} in custom/compiled code, {std} in standard code" : ""));
                 rows = rows.OrderByDescending(r => !r.Tag.EndsWith(", std]", StringComparison.Ordinal)).ToList();
             }

@@ -13,6 +13,10 @@ All notable changes to xpp-lens (called xpp-graft up to 1.2.0). Versions follow 
   are logged as errors in the usage log (`xpplens stats`).
 
 ### Fixed
+- `xpp_callers` found nothing for a method of an extension class (`[ExtensionOf]`, CoC) such as
+  `PurchTable_Contoso_Extension.contosoCheck`: its calls — `this.contosoCheck()` inside the class and
+  `purchTable.contosoCheck()` elsewhere — are recorded on the extended object (`PurchTable`), and only the class name
+  was looked up. Both are searched now (also with `depth`), and the answer says so.
 - `xpp_build_errors` missed a build that stopped on errors: Visual Studio writes those to `BuildProjectResult.err.xml`
   / `BuildModelResult.err.xml`, which were not read, so the answer showed the previous clean result. Such a build is
   now shown as `FAILED` with its errors (merged with the regular result of the same build; an older `.err.xml` is a
