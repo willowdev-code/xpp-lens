@@ -5,6 +5,13 @@ All notable changes to xpp-lens (called xpp-graft up to 1.2.0). Versions follow 
 
 ## 1.4.3
 
+### Changed
+- A tool call with wrong arguments said only "An error occurred invoking 'xpp_method'". It now says what is wrong
+  and how to call it: a missing required parameter, an unknown name with the one probably meant
+  (`unknown parameter 'object' (did you mean 'objectName'?)`), a number or true/false given as something else, plus
+  the tool's parameter list. Other failures inside the MCP library come back with their real message. Such calls
+  are logged as errors in the usage log (`xpplens stats`).
+
 ### Fixed
 - `xpp_build_errors` missed a build that stopped on errors: Visual Studio writes those to `BuildProjectResult.err.xml`
   / `BuildModelResult.err.xml`, which were not read, so the answer showed the previous clean result. Such a build is

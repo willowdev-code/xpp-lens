@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace XppLens;
@@ -29,6 +32,77 @@ public static class McpTools
         The index follows the files on disk, so results reflect Get Latest / local edits.
         Object XML files must still be edited through Read/Edit on the returned paths.
         """;
+
+    sealed record ToolParameter(string Name, Type Type, bool Required);
+
+    /// <summary>Services the MCP library passes in itself (registered in Program.cs) — not arguments of a call.</summary>
+    static readonly Type[] Injected = [typeof(Queries), typeof(IndexService), typeof(CancellationToken)];
+
+    /// <summary>The parameters of every tool below, from its method.</summary>
+    static readonly Dictionary<string, ToolParameter[]> Parameters = typeof(McpTools)
+        .GetMethods(BindingFlags.Public | BindingFlags.Static)
+        .Select(m => (Method: m, Tool: m.GetCustomAttribute<McpServerToolAttribute>()?.Name))
+        .Where(x => x.Tool != null)
+        .ToDictionary(x => x.Tool!, x => x.Method.GetParameters()
+            .Where(p => !Injected.Contains(p.ParameterType))
+            .Select(p => new ToolParameter(p.Name!, Nullable.GetUnderlyingType(p.ParameterType) ?? p.ParameterType, !p.HasDefaultValue))
+            .ToArray());
+
+    /// <summary>
+    /// A readable answer to a call whose arguments do not fit the tool — a required one missing, an unknown name (with
+    /// the likely one meant), a number or true/false given as something else — or null when they fit. Without it the
+    /// MCP library answers only "An error occurred invoking 'xpp_…'".
+    /// </summary>
+    internal static string? CheckArguments(string? tool, IReadOnlyDictionary<string, JsonElement>? args)
+    {
+        if (tool == null || !Parameters.TryGetValue(tool, out var ps)) return null;
+        args ??= new Dictionary<string, JsonElement>();
+        ToolParameter? Find(string name) => ps.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var problems = new List<string>();
+        foreach (var p in ps.Where(p => p.Required && !args.Any(a => a.Key.Equals(p.Name, StringComparison.OrdinalIgnoreCase) && a.Value.ValueKind != JsonValueKind.Null)))
+            problems.Add($"missing required parameter '{p.Name}'");
+        foreach (var (name, value) in args)
+        {
+            if (Find(name) is not { } p)
+            {
+                var meant = ps.FirstOrDefault(x => x.Name.Contains(name, StringComparison.OrdinalIgnoreCase) || name.Contains(x.Name, StringComparison.OrdinalIgnoreCase));
+                problems.Add($"unknown parameter '{name}'{(meant != null ? $" (did you mean '{meant.Name}'?)" : "")}");
+            }
+            // The library reads "5" as a number too (but not "true" as a boolean), so only what it cannot read is reported.
+            else if (value.ValueKind != JsonValueKind.Null && p.Type == typeof(int)
+                     && !(value.ValueKind == JsonValueKind.Number ? value.TryGetInt32(out _)
+                         : value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out _)))
+                problems.Add($"parameter '{p.Name}' must be a whole number, not {value.GetRawText()}");
+            else if (value.ValueKind != JsonValueKind.Null && p.Type == typeof(bool)
+                     && value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                problems.Add($"parameter '{p.Name}' must be true or false, not {value.GetRawText()}");
+        }
+        if (problems.Count == 0) return null;
+        var list = string.Join(", ", ps.Select(p => p.Required ? $"{p.Name} (required)" : p.Name));
+        return $"{tool}: {string.Join("; ", problems)}. Parameters: {list}.";
+    }
+
+    /// <summary>Wraps every tool call: arguments checked first, and any failure answered with what went wrong.</summary>
+    public static McpRequestHandler<CallToolRequestParams, CallToolResult> CheckCalls(McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
+        async (ctx, ct) =>
+        {
+            var tool = ctx.Params?.Name;
+            IReadOnlyDictionary<string, JsonElement>? args = ctx.Params?.Arguments is { } a ? a.ToDictionary(p => p.Key, p => p.Value) : null;
+            string? problem = CheckArguments(tool, args);
+            if (problem == null)
+            {
+                try
+                {
+                    return await next(ctx, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    problem = $"{tool}: {ex.Message}";
+                }
+            }
+            Usage.Record(tool ?? "?", args ?? new Dictionary<string, JsonElement>(), problem, 0, error: true);
+            return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = problem }] };
+        };
 
     static string Run(string tool, object args, Func<string> f)
     {
