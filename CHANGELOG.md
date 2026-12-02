@@ -3,6 +3,38 @@
 All notable changes to xpp-lens (called xpp-graft up to 1.2.0). Versions follow `<Version>` in
 `src/XppLens/XppLens.csproj`; release tags are `vX.Y.Z`.
 
+## 1.4.3
+
+### Added
+- Methods of a class declared `internal`, or marked `[InternalUseOnly]`, say so in `xpp_find` (`[internal class -
+  not accessible outside ApplicationSuite]`, `[InternalUseOnly - compiler warning when used outside Kernel]`), and
+  calls and `new` of such classes say so in `xpp_callees`: even a public method there cannot (should not) be used
+  from another package. Private and protected methods are left unmarked. Kernel classes get a declaration line from
+  the compiler metadata (with their attributes), so the kernel is read again once after the update.
+
+### Changed
+- A tool call with wrong arguments said only "An error occurred invoking 'xpp_method'". It now says what is wrong
+  and how to call it: a missing required parameter, an unknown name with the one probably meant
+  (`unknown parameter 'object' (did you mean 'objectName'?)`), a number or true/false given as something else, plus
+  the tool's parameter list. Other failures inside the MCP library come back with their real message. Such calls
+  are logged as errors in the usage log (`xpplens stats`).
+
+### Fixed
+- `xpp_callers` found nothing for a method of an extension class (`[ExtensionOf]`, CoC) such as
+  `PurchTable_Contoso_Extension.contosoCheck`: its calls — `this.contosoCheck()` inside the class and
+  `purchTable.contosoCheck()` elsewhere — are recorded on the extended object (`PurchTable`), and only the class name
+  was looked up. Both are searched now (also with `depth`), and the answer says so.
+- `xpp_build_errors` missed a build that stopped on errors: Visual Studio writes those to `BuildProjectResult.err.xml`
+  / `BuildModelResult.err.xml`, which were not read, so the answer showed the previous clean result. Such a build is
+  now shown as `FAILED` with its errors (merged with the regular result of the same build; an older `.err.xml` is a
+  past failure and left out). A failed build compiled nothing, so "not compiled yet" counts from the last build that
+  did. `Fatal` diagnostics count as errors.
+- Diagnostics of data entities (the compiler calls them `Table`) now point to the entity's file and line instead of
+  "code line N".
+- Warnings about a method's declaration (e.g. a protected method in a CoC class) said "compiler line could not be
+  placed": their line does not count through the code; they now point to the method's signature.
+- With the limit used up, empty "project build:" / "model build:" headings were printed.
+
 ## 1.4.2
 
 ### Fixed

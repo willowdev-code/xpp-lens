@@ -115,7 +115,8 @@ if (cmd == "mcp")
             o.ServerInstructions = McpTools.Instructions;
         })
         .WithStdioServerTransport()
-        .WithToolsFromAssembly();
+        .WithToolsFromAssembly()
+        .WithRequestFilters(f => f.AddCallToolFilter(McpTools.CheckCalls));
     await builder.Build().RunAsync();
     return 0;
 }

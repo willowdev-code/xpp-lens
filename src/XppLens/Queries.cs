@@ -41,6 +41,43 @@ public sealed partial class Queries(IndexService svc)
 
     static string? N(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
+    /// <summary>
+    /// " [internal class - not accessible outside P]" / " [InternalUseOnly - compiler warning outside P]" for a class
+    /// whose declaration header says so: even its public methods cannot (should not) be used from another package.
+    /// </summary>
+    internal static string AccessNote(string? header, string package)
+    {
+        if (string.IsNullOrEmpty(header)) return "";
+        var notes = new List<string>();
+        // Modifiers come after the attribute blocks: "[ExtensionOf(tableStr(X))] internal final class Y".
+        var declaration = Regex.Replace(header, @"\[[^\]]*\]", " ");
+        if (Regex.IsMatch(declaration, @"\binternal\b[^(]*\b(class|interface)\b", RegexOptions.IgnoreCase))
+            notes.Add($"internal class - not accessible outside {package}");
+        if (Regex.IsMatch(header, @"\[[^\]]*\bInternalUseOnly\b", RegexOptions.IgnoreCase))
+            notes.Add($"InternalUseOnly - compiler warning when used outside {package}");
+        return notes.Count == 0 ? "" : $" [{string.Join("; ", notes)}]";
+    }
+
+    /// <summary>A method signature whose modifiers (before the parameter list) include private or protected.</summary>
+    [GeneratedRegex(@"^[^(]*\b(private|protected)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PrivateOrProtected();
+
+    /// <summary><see cref="AccessNote"/> of each named class that has one.</summary>
+    static Dictionary<string, string> ClassAccessNotes(Store s, IEnumerable<string> classes)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var names = classes.Distinct(StringComparer.OrdinalIgnoreCase).Cast<object?>().ToList();
+        if (names.Count == 0) return result;
+        var args = new List<(string, object?)>();
+        var inList = InList("$c", names, args);
+        foreach (var r in s.Query($"""
+            SELECT o.name, o.header, md.package FROM objects o JOIN files f ON f.id = o.file_id JOIN models md ON md.id = f.model_id
+            WHERE o.type = 'AxClass' AND o.name IN ({inList}) AND o.header IS NOT NULL
+            """, args.ToArray()))
+            if (AccessNote(N(r, 1), r.GetString(2)) is { Length: > 0 } note) result[r.GetString(0)] = note;
+        return result;
+    }
+
     /// <summary>Tier 1 = custom (no suffix), 0 = standard, -1 = compiled-only package.</summary>
     static string Tag(string package, string model, int tier)
     {
@@ -390,19 +427,21 @@ public sealed partial class Queries(IndexService svc)
                 : NameFilter("m.name", NameDirectory.Kind.Method, methodName, "$mlike", args);
             var oCond = OwnerCond(ownerName);
             var rows = s.Query($"""
-                SELECT o.type, o.name, m.owner, m.name, m.sig, m.start_line, md.package, md.name, md.tier
+                SELECT o.type, o.name, m.owner, m.name, m.sig, m.start_line, md.package, md.name, md.tier, o.header
                 FROM methods m JOIN objects o ON o.id = m.object_id JOIN files f ON f.id = m.file_id JOIN models md ON md.id = f.model_id
                 WHERE {mCond} {oCond} {(tp != null ? "AND o.type LIKE $tp" : "")} {modelFilter} AND m.name <> 'classDeclaration'
                 ORDER BY CASE WHEN m.name = $mq THEN 0 ELSE 1 END, CASE WHEN o.name = $oq THEN 0 ELSE 1 END, md.tier DESC, {TypePriority}, o.name, m.name, m.owner
                 LIMIT $limit
                 """, [.. args])
                 .Select(r => (Type: r.GetString(0), Obj: r.GetString(1), Owner: N(r, 2), Name: r.GetString(3), Sig: N(r, 4),
-                    Line: r.GetInt32(5), Tag: Tag(r.GetString(6), r.GetString(7), r.GetInt32(8)))).ToList();
+                    Line: r.GetInt32(5), Tag: Tag(r.GetString(6), r.GetString(7), r.GetInt32(8)),
+                    // Only where another package could call it: private / protected methods are out of reach anyway.
+                    Access: N(r, 4) is { } sig && PrivateOrProtected().IsMatch(sig) ? "" : AccessNote(N(r, 9), r.GetString(6)))).ToList();
             if (rows.Count > 0 || (kind != "any" && !(dotted && !kindGiven)))
             {
                 sb.AppendLine($"methods ({rows.Count}{(rows.Count == limit ? "+" : "")}):");
                 foreach (var m in rows)
-                    sb.AppendLine($"  {m.Type} {m.Obj}.{(string.IsNullOrEmpty(m.Owner) ? "" : m.Owner + "/")}{m.Name} {m.Tag}{(m.Line > 0 ? $" L{m.Line}" : "")}  {Trunc(m.Sig, 160)}");
+                    sb.AppendLine($"  {m.Type} {m.Obj}.{(string.IsNullOrEmpty(m.Owner) ? "" : m.Owner + "/")}{m.Name} {m.Tag}{(m.Line > 0 ? $" L{m.Line}" : "")}  {Trunc(m.Sig, 160)}{m.Access}");
             }
         }
 
@@ -887,6 +926,13 @@ public sealed partial class Queries(IndexService svc)
         {
             if (d > depth || printed >= limit || !visited.Add($"{obj}.{m}")) return;
             var targets = SelfAndDescendants(s, obj);
+            int derived = targets.Count - 1;
+            // A method of an extension class ([ExtensionOf]) is called on the extended object: this.m() inside the
+            // class and purchTable.m() elsewhere are both recorded on PurchTable, so they are looked up there too.
+            var extended = s.Scalar("SELECT target FROM objects WHERE name = $n AND type = 'AxClass' AND target IS NOT NULL LIMIT 1",
+                ("$n", obj)) as string;
+            if (extended != null)
+                targets = targets.Concat(SelfAndDescendants(s, extended)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var args = new List<(string, object?)> { ("$m", m) };
             var inList = InList("$t", targets.Cast<object?>().ToList(), args);
             var rows = s.Query($"""
@@ -914,7 +960,10 @@ public sealed partial class Queries(IndexService svc)
             if (d == 1)
             {
                 var std = rows.Count(r => r.Tag.EndsWith(", std]", StringComparison.Ordinal));
-                sb.AppendLine($"callers of {obj}.{m}{(targets.Count > 1 ? $" (incl. {targets.Count - 1} derived types)" : "")}: {rows.Count} reference(s)" +
+                var notes = new List<string>();
+                if (derived > 0) notes.Add($"incl. {derived} derived types");
+                if (extended != null) notes.Add($"calls on {extended}, which this class extends");
+                sb.AppendLine($"callers of {obj}.{m}{(notes.Count > 0 ? $" ({string.Join("; ", notes)})" : "")}: {rows.Count} reference(s)" +
                               (std > 0 ? $" — {rows.Count - std} in custom/compiled code, {std} in standard code" : ""));
                 rows = rows.OrderByDescending(r => !r.Tag.EndsWith(", std]", StringComparison.Ordinal)).ToList();
             }
@@ -1002,7 +1051,11 @@ public sealed partial class Queries(IndexService svc)
             return $"{ChainText(via)}.{member}{(t != null ? $" (= {t}.{member})" : "")}";
         }
         var sb = new StringBuilder($"references from {objectName}.{method}:\n");
-        string Fmt((string Kind, string? Target, string? Member, int Line, string? Via, string? Owner) r) => r.Kind switch
+        // Classes declared internal / [InternalUseOnly]: what this method uses may not be usable from another package.
+        var access = ClassAccessNotes(s, rows.Where(r => r.Kind is "call" or "new" && r.Target != null).Select(r => r.Target!));
+        string Fmt((string Kind, string? Target, string? Member, int Line, string? Via, string? Owner) r) =>
+            Plain(r) + (r.Kind is "call" or "new" && r.Target != null && access.TryGetValue(r.Target, out var note) ? note : "");
+        string Plain((string Kind, string? Target, string? Member, int Line, string? Via, string? Owner) r) => r.Kind switch
         {
             "call" or "member" when r.Target == null && r.Via?.StartsWith(CodeAnalyzer.ChainPrefix, StringComparison.Ordinal) == true => Chain(r.Via, r.Member),
             "call" when r.Via == "super" => $"super {r.Target}.{r.Member}",

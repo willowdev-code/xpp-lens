@@ -20,7 +20,21 @@ final class DemoCustomer_Contoso_Extension
         {
             ret = checkFailed("@DemoLabels:CreditLimit");
         }
+        if (ret)
+        {
+            ret = this.contosoCheckReady();
+        }
         return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>contosoCheckReady</Name>
+				<Source><![CDATA[
+    private boolean contosoCheckReady()
+    {
+        return true;
     }
 
 ]]></Source>

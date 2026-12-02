@@ -109,6 +109,15 @@ public class QueryTests(IndexFixture fx)
     }
 
     [Fact]
+    public void Callers_of_an_extension_class_method_include_calls_on_the_extended_object()
+    {
+        // this.contosoCheckReady() inside the CoC class is recorded as DemoCustomer.contosoCheckReady.
+        var res = Q.Callers("DemoCustomer_Contoso_Extension", "contosoCheckReady", 1, 80);
+        Assert.Contains("calls on DemoCustomer, which this class extends): 1 reference(s)", res);
+        Assert.Contains("DemoCustomer_Contoso_Extension.validateWrite", res);
+    }
+
+    [Fact]
     public void Chained_call_inside_standard_code_is_found()
     {
         var res = Q.Callers("DemoCustomer", "name", 1, 80);
