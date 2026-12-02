@@ -243,6 +243,16 @@ public class HelperTests
         }
     }
 
+    [Theory]
+    [InlineData("internal final class ContosoCalc extends ContosoBase", " [internal class - not accessible outside ContosoCore]")]
+    [InlineData("[ExtensionOf(classStr(DemoPosting))] internal final class DemoPosting_Contoso_Extension", " [internal class - not accessible outside ContosoCore]")]
+    [InlineData("[InternalUseOnly] public class ContosoCalc", " [InternalUseOnly - compiler warning when used outside ContosoCore]")]
+    [InlineData("[SysObsolete('internal use', false)] public class ContosoCalc", "")]
+    [InlineData("public class ContosoInternalCalc", "")]
+    [InlineData(null, "")]
+    public void Access_note_reads_the_class_declaration(string? header, string note) =>
+        Assert.Equal(note, Queries.AccessNote(header, "ContosoCore"));
+
     [Fact]
     public void Kernel_compiler_metadata_gives_signatures()
     {
@@ -250,6 +260,12 @@ public class HelperTests
         const string xml = """
             <?xml version="1.0" encoding="utf-8"?>
             <AxCompilerMetadata>
+              <Attributes>
+                <AxAttribute>
+                  <Name>Microsoft.Dynamics.BusinessPlatform.SharedTypes.InternalUseOnlyAttribute</Name>
+                  <Parameters />
+                </AxAttribute>
+              </Attributes>
               <Extends>DemoTreeNode</Extends>
               <IsKernelClass>true</IsKernelClass>
               <Methods>
@@ -280,6 +296,8 @@ public class HelperTests
             """;
         var po = KernelMetadata.ApplyCompilerMetadata("AxClass", "DemoQuery", xml, null)!;
         Assert.Equal("DemoTreeNode", po.Extends);
+        Assert.Equal("[InternalUseOnly] class DemoQuery extends DemoTreeNode", po.Header);
+        Assert.Equal(" [InternalUseOnly - compiler warning when used outside Kernel]", Queries.AccessNote(po.Header, "Kernel"));
         Assert.Equal(["addField", "construct", "reset"], po.Methods.Select(m => m.Name));
         Assert.Equal("public DemoQueryField addField(FieldId _field, int _index = 1)", po.Methods[0].Signature);
         Assert.Equal("public static str construct()", po.Methods[1].Signature);

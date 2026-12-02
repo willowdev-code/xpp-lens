@@ -5,6 +5,13 @@ All notable changes to xpp-lens (called xpp-graft up to 1.2.0). Versions follow 
 
 ## 1.4.3
 
+### Added
+- Methods of a class declared `internal`, or marked `[InternalUseOnly]`, say so in `xpp_find` (`[internal class -
+  not accessible outside ApplicationSuite]`, `[InternalUseOnly - compiler warning when used outside Kernel]`), and
+  calls and `new` of such classes say so in `xpp_callees`: even a public method there cannot (should not) be used
+  from another package. Private and protected methods are left unmarked. Kernel classes get a declaration line from
+  the compiler metadata (with their attributes), so the kernel is read again once after the update.
+
 ### Changed
 - A tool call with wrong arguments said only "An error occurred invoking 'xpp_method'". It now says what is wrong
   and how to call it: a missing required parameter, an unknown name with the one probably meant

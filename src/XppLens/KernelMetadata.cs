@@ -29,10 +29,13 @@ public static class KernelMetadata
     public static bool IsKernel(ModelInfo m) =>
         m.Binary && m.Package.Equals(Package, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(m.Dir, Assembly));
 
+    /// <summary>Bumped when what is read from the kernel changes, so an upgrade reads it again once. 2: class headers.</summary>
+    const int FormatVersion = 2;
+
     public static string Fingerprint(ModelInfo m)
     {
         var fi = new FileInfo(Path.Combine(m.Dir, Assembly));
-        return fi.Exists ? $"kernel:{fi.Length}:{fi.LastWriteTimeUtc.Ticks}" : "kernel:none";
+        return fi.Exists ? $"kernel{FormatVersion}:{fi.Length}:{fi.LastWriteTimeUtc.Ticks}" : "kernel:none";
     }
 
     /// <summary>Embedded resources whose name starts with <paramref name="prefix"/>, as (name, UTF-8 text).</summary>
@@ -132,10 +135,18 @@ public static class KernelMetadata
         var extends = Value(root, "Extends");
         var interfaces = root.Elements().Where(e => e.Name.LocalName == "Implements").SelectMany(e => e.Elements())
             .Select(e => e.Value.Trim()).Where(v => v.Length > 0).ToList();
-        if (methods.Count == 0 && extends == null && interfaces.Count == 0) return existing;
+        // "Microsoft.Dynamics.BusinessPlatform.SharedTypes.InternalUseOnlyAttribute" → InternalUseOnly
+        var attributes = root.Elements().Where(e => e.Name.LocalName == "Attributes").SelectMany(e => e.Elements())
+            .Select(a => Value(a, "Name")).OfType<string>()
+            .Select(n => n[(n.LastIndexOf('.') + 1)..]).Select(n => n.EndsWith("Attribute", StringComparison.Ordinal) ? n[..^"Attribute".Length] : n)
+            .ToList();
+        if (methods.Count == 0 && extends == null && interfaces.Count == 0 && attributes.Count == 0) return existing;
 
         var po = existing ?? new ParsedObject { Type = type, Name = name, Props = "kernel type (no source)" };
         if (methods.Count > 0) po.Methods = methods;
+        // A declaration line like the one of a class with source, so its attributes (e.g. InternalUseOnly) show.
+        if (string.IsNullOrEmpty(po.Header) && type == "AxClass")
+            po.Header = $"{(attributes.Count > 0 ? $"[{string.Join(", ", attributes)}] " : "")}class {name}{(extends != null && extends != "Object" ? $" extends {extends}" : "")}";
         if (extends != null && po.Extends == null)
         {
             po.Extends = extends;
